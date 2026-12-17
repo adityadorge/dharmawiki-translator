@@ -102,7 +102,8 @@ class Pipeline:
                 return "draft-outdated"
 
         body, stats = translate_wikitext(src["content"], self.tr.translate,
-                                         link_map_fn=self._published_link_map, map_fn=self.pool.map)
+                                         link_map_fn=self._published_link_map, map_fn=self.pool.map,
+                                         batch_translate=self.tr.translate_batch)
         local_title = self.tr.translate(title)
         header = ("{{%s|source=%s|lang=%s|revid=%d|title=%s|status=needs-review}}\n"
                   % (DRAFT_TPL, title, self.lang, src["revid"], local_title.replace("|", "{{!}}")))

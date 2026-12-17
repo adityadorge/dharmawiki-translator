@@ -306,10 +306,13 @@ def translate_wikitext(
     translate: TranslateFn,
     link_map_fn: Optional[Callable[[list[str]], dict[str, str]]] = None,
     map_fn: Callable = map,
+    batch_translate: Optional[Callable[[list[str]], list[Optional[str]]]] = None,
 ) -> tuple[str, PageStats]:
     """Translate a wikitext page. `translate` receives masked text with tags.
 
-    map_fn can be a ThreadPoolExecutor.map for concurrency.
+    When `batch_translate` is provided, all translatable segments are sent in
+    bulk first, falling back to `translate` only for segments whose markers or
+    tags did not survive. `map_fn` can be a ThreadPoolExecutor.map for concurrency.
     """
     masked = Masker().mask(wikitext)
     lines = masked.text.split("\n")
@@ -324,10 +327,25 @@ def translate_wikitext(
             return normalize_tags(out), "ok"
         return split_fallback(seg.core, translate), "fallback"
 
-    results = list(map_fn(work, segs))
+    results: list[Optional[tuple[str, str]]] = [None] * len(segs)
+    if batch_translate is not None:
+        trans_idx = [i for i, s in enumerate(segs) if s.translate]
+        if trans_idx:
+            batch_outs = batch_translate([segs[i].core for i in trans_idx])
+            for idx, out in zip(trans_idx, batch_outs):
+                if out is not None and tags_match(segs[idx].core, out):
+                    results[idx] = (normalize_tags(out), "ok")
+        todo_idx = [i for i, r in enumerate(results) if r is None]
+        for idx, res in zip(todo_idx, map_fn(work, [segs[i] for i in todo_idx])):
+            results[idx] = res
+    else:
+        results = list(map_fn(work, segs))
+
     new_lines = []
     field_for = {"ok": "translated", "fallback": "fallback", "skip": "skipped"}
-    for seg, (core, how) in zip(segs, results):
+    for seg, res in zip(segs, results):
+        assert res is not None
+        core, how = res
         setattr(stats, field_for[how], getattr(stats, field_for[how]) + 1)
         new_lines.append(seg.prefix + core + seg.suffix)
 

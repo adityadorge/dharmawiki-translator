@@ -63,6 +63,7 @@ def make(tmp_path):
     wiki._put("Ayurveda", "Ayurveda is the science of life.", "Editor1")
     pipe = Pipeline(CFG, wiki, Store(str(tmp_path / "s.sqlite")), "hi")
     pipe.tr.translate = upper
+    pipe.tr.translate_batch = lambda ts: [upper(t) for t in ts]
     return wiki, pipe
 
 
@@ -121,3 +122,21 @@ def test_clean_strips_think_tags():
     from dwtranslate.llm import ParamTranslator
     assert ParamTranslator._clean("<think> </think> आयु संस्कृत शब्द है।", "Ayu") == "आयु संस्कृत शब्द है।"
     assert ParamTranslator._clean("<think>\nreasoning\n</think>\nTranslation: नमस्ते", "Hello") == "नमस्ते"
+
+
+def test_batch_translate_with_selective_fallback(tmp_path):
+    from dwtranslate.llm import ParamTranslator
+    tr = ParamTranslator(CFG["param"], Store(str(tmp_path / "b.sqlite")), "hi", "Hindi")
+    calls = []
+
+    def fake_call(prompt: str) -> str:
+        calls.append(prompt)
+        if "<<<0>>>" in prompt:
+            # Return seg 0 intact, drop <g> tag on seg 1 so only seg 1 falls back
+            return '<think></think>\n<<<0>>> पहला\n<<<1>>> टूटा लिंक'
+        return 'ठीक <g id="1">लिंक</g>'
+
+    tr._call = fake_call
+    res = tr.translate_batch(["First", 'Broken <g id="1">link</g>'])
+    assert res == ["पहला", None]
+    assert len(calls) == 1
