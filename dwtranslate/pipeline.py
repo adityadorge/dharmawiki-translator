@@ -5,9 +5,9 @@ import json
 import logging
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Union
 
 import mwparserfromhell as mwp
 
@@ -28,7 +28,15 @@ class Pipeline:
         self.cfg, self.wiki, self.store, self.lang = cfg, wiki, store, lang
         self.lang_name = cfg["languages"][lang]
         self.tr = ParamTranslator(cfg["param"], store, lang, self.lang_name)
-        self.pool = ThreadPoolExecutor(max_workers=cfg["param"].get("concurrency", 16))
+        # One shared pool of model requests for every page in flight (the limiter
+        # in ParamTranslator caps what actually reaches the server).
+        self.pool = ThreadPoolExecutor(max_workers=self.tr.concurrency, thread_name_prefix="param")
+        # Pages translated at the same time, so the model never idles between pages.
+        self.parallel_pages = max(1, int(cfg["pages"].get("parallel", 4)))
+        # Background saver: every wiki write goes through this single thread, so
+        # translation never waits on saving, and edits stay one at a time
+        # (MediaWiki.edit still sleeps edit_delay after each).
+        self.saver = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wiki-save")
         t = cfg["titles"]
         self.draft_fmt, self.pub_fmt = t["draft"], t["published"]
         self.draft_ns = t.get("draft_namespace", 3000)
@@ -59,18 +67,53 @@ class Pipeline:
 
     # --------------------------------------------------------------- translate
     def translate_pages(self, titles: Iterable[str], dry_run=False, force=False, out_dir="output"):
-        results = {}
-        for i, t in enumerate(titles, 1):
-            try:
-                results[t] = self.translate_page(t, dry_run=dry_run, force=force, out_dir=out_dir)
-            except Exception as e:  # keep going; record the failure
-                log.exception("failed: %s", t)
-                self.store.page_put(t, self.lang, state="error", stats=str(e)[:500])
-                results[t] = "error"
-            log.info("[%d] %s -> %s (API calls so far: %d)", i, t, results[t], self.tr.calls)
+        """Translate up to `pages.parallel` pages at once; finished pages are
+        handed to the background saver while the next ones are translated."""
+        titles = list(titles)
+        t0, calls0 = time.time(), self.tr.calls
+        pending: dict[str, Union[str, Future]] = {}
+        with ThreadPoolExecutor(max_workers=self.parallel_pages, thread_name_prefix="page") as pages:
+            futs = {pages.submit(self._safe_translate, t, dry_run, force, out_dir): t for t in titles}
+            for i, f in enumerate(as_completed(futs), 1):
+                t = futs[f]
+                pending[t] = f.result()
+                state = "queued for saving" if isinstance(pending[t], Future) else pending[t]
+                log.info("[%d/%d] %s -> %s", i, len(titles), t, state)
+        results = {t: self._resolve(t, pending[t]) for t in titles}
+        dt = time.time() - t0
+        log.info("done: %d pages in %.0fs (%.1fs/page), %d Param calls, %d segments left in English, "
+                 "requests in flight now capped at %d", len(titles), dt, dt / max(1, len(titles)),
+                 self.tr.calls - calls0, self.tr.failures, self.tr.limiter.limit)
         return results
 
     def translate_page(self, title: str, dry_run=False, force=False, out_dir="output") -> str:
+        """One page, waiting for its save to finish."""
+        return self._resolve(title, self._translate_page(title, dry_run, force, out_dir))
+
+    def _safe_translate(self, title, dry_run, force, out_dir):
+        try:
+            return self._translate_page(title, dry_run=dry_run, force=force, out_dir=out_dir)
+        except Exception as e:  # keep going; record the failure
+            log.exception("failed: %s", title)
+            self.store.page_put(title, self.lang, state="error", stats=str(e)[:500])
+            return "error"
+
+    def _resolve(self, title: str, r: Union[str, Future]) -> str:
+        if not isinstance(r, Future):
+            return r
+        try:
+            return r.result()
+        except Exception as e:
+            log.exception("saving failed: %s", title)
+            self.store.page_put(title, self.lang, state="error", stats=str(e)[:500])
+            return "error"
+
+    def _save(self, fn, *args) -> Future:
+        """Run a wiki write on the background saver thread."""
+        return self.saver.submit(fn, *args)
+
+    def _translate_page(self, title: str, dry_run=False, force=False, out_dir="output") -> Union[str, Future]:
+        """→ a status, or a Future for the status when a wiki write was queued."""
         src = self.wiki.page(title)
         if not src or src["redirect"]:
             return "missing-or-redirect"
@@ -87,9 +130,9 @@ class Pipeline:
         if not force and pub_t in existing:
             if rec.get("source_revid") == src["revid"] or self._tpl_revid(pub_t, PUBLISHED_TPL) == src["revid"]:
                 return "up-to-date"
-            if not dry_run:
-                self._mark_outdated(pub_t, PUBLISHED_TPL, src["revid"])
             self.store.page_put(title, self.lang, state="published-outdated")
+            if not dry_run:
+                return self._save(self._mark_outdated_job, pub_t, PUBLISHED_TPL, src["revid"], "published-outdated")
             return "published-outdated"
 
         if not force and draft_t in existing:
@@ -97,20 +140,19 @@ class Pipeline:
                 return "up-to-date"
             humans = self.wiki.editors(draft_t) - {self.wiki.username}
             if humans:  # never overwrite editors' work
-                if not dry_run:
-                    self._mark_outdated(draft_t, DRAFT_TPL, src["revid"])
                 self.store.page_put(title, self.lang, state="draft-outdated")
+                if not dry_run:
+                    return self._save(self._mark_outdated_job, draft_t, DRAFT_TPL, src["revid"], "draft-outdated")
                 return "draft-outdated"
 
-        t0, calls0 = time.time(), self.tr.calls
+        t0 = time.time()
         title_job = self.pool.submit(translate_label, title, self.tr.translate)
         body, stats = translate_wikitext(src["content"], self.tr.translate,
                                          link_map_fn=self._published_link_map, map_fn=self.pool.map,
                                          max_chars=self.tr.max_chars)
         local_title = title_job.result()
-        log.info("%s: %d pieces (%d fallback, %d link notes, %d skipped), %d Param calls in %.1fs",
-                 title, stats.segments, stats.fallback, stats.notes, stats.skipped,
-                 self.tr.calls - calls0, time.time() - t0)
+        log.info("%s: %d pieces (%d fallback, %d link notes, %d skipped) translated in %.1fs",
+                 title, stats.segments, stats.fallback, stats.notes, stats.skipped, time.time() - t0)
         header = ("{{%s|source=%s|lang=%s|revid=%d|title=%s|status=needs-review}}\n"
                   % (DRAFT_TPL, title, self.lang, src["revid"], local_title.replace("|", "{{!}}")))
         content = header + body
@@ -123,14 +165,22 @@ class Pipeline:
             self.store.page_put(title, self.lang, state="dry-run", stats=stats_s)
             return f"dry-run -> {p}"
 
+        return self._save(self._save_draft_job, title, draft_t, content, src["revid"], stats_s)
+
+    def _save_draft_job(self, title, draft_t, content, revid, stats_s) -> str:
         r = self.wiki.edit(draft_t, content,
-                           summary=f"Machine translation ({self.lang_name}) of [[{title}]] rev {src['revid']} via BharatGen Param — needs review")
+                           summary=f"Machine translation ({self.lang_name}) of [[{title}]] rev {revid} via BharatGen Param — needs review")
         if self.cfg.get("set_page_language"):
             self.wiki.set_page_language(draft_t, self.lang, "Machine translation")
-        self.store.page_put(title, self.lang, source_revid=src["revid"], target_title=draft_t,
+        self.store.page_put(title, self.lang, source_revid=revid, target_title=draft_t,
                             target_revid=r.get("newrevid"), state="draft" if r.get("result") == "Success" else "queued",
                             stats=stats_s)
+        log.info("saved %s", draft_t)
         return "draft-saved" if r.get("result") == "Success" else "queued-by-moderation"
+
+    def _mark_outdated_job(self, title, tpl_name, revid, status) -> str:
+        self._mark_outdated(title, tpl_name, revid)
+        return status
 
     # ----------------------------------------------------------------- publish
     def publish(self, dry_run=False) -> dict:

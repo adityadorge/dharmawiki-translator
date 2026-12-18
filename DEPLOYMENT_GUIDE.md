@@ -196,7 +196,7 @@ Store `MANCH_API_KEY`, `WIKI_BOT_USER`, and `WIKI_BOT_PASSWORD` in **AWS Secrets
 > **Important:** Do not run `translate` and `publish` concurrently, as both read/write the same `state.sqlite` file in S3.
 
 ### Scale & Timing Expectations
-- **First full run (Hindi):** ~1,466 candidate pages; at `concurrency: 16` with thinking disabled, the full pass is mostly bounded by the Param server's throughput and `edit_delay: 1.0` per saved page.
+- **First full run (Hindi):** 924 pages to translate (checked 2026-12-18). With `pages.parallel: 4`, `param.concurrency: 64` and thinking disabled, the full pass is mostly bounded by the Param server's throughput and by saving (`edit_delay: 1.0`, one save at a time). If the log shows "lowering requests in flight", the Param server is saturated: lower `param.concurrency` rather than raising it.
 - **Subsequent runs:** Only new pages or changed paragraphs are sent to the Param API thanks to the SQLite translation memory (`tm` table).
 
 ---
@@ -213,4 +213,4 @@ Store `MANCH_API_KEY`, `WIKI_BOT_USER`, and `WIKI_BOT_PASSWORD` in **AWS Secrets
 - **`setpagelanguage failed` warning:** Ensure `$wgPageLanguageUseDB = true;` is in `LocalSettings.php`, `ParamTranslator` is in the `bot` group, and the Bot Password has the **Change page language** grant.
 - **High `fallback` / `notes` counts in `status`:** the model is dropping link marks / tags for that language. Sentences stay whole; links it couldn't place are flagged with `<!-- MT: link … -->` comments for reviewers. Tune `param.tag_prompt` if needed.
 - **Slow translations / `<think>` warning in the log:** the endpoint is ignoring `param.extra_body.chat_template_kwargs.enable_thinking: false`. Ask the model server team how to switch thinking off for `param-translate`.
-- **Upgrading an older `config.yaml`:** remove the old `prompt: "Translate to {lang}: {text}"` and `tag_prompt` lines (or copy the new ones from `config.example.yaml`) and set `concurrency: 16`; otherwise the old prompts override the new defaults.
+- **Upgrading an older `config.yaml`:** remove the old `prompt: "Translate to {lang}: {text}"` and `tag_prompt` lines (or copy the new ones from `config.example.yaml`) set `param.concurrency: 64`, and add `pages.parallel: 4`; otherwise the old prompts override the new defaults.

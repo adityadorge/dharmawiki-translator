@@ -30,7 +30,9 @@ param:
     chat_template_kwargs:
       enable_thinking: false
   max_tokens: 4096        # upper cap; each request asks for ~3x its input length
-  concurrency: 16         # parallel requests per page (vLLM batches them)
+  concurrency: 64         # model requests in flight, shared by all pages being translated
+                          # (vLLM batches them). Halved automatically if the server returns
+                          # 429/5xx or times out, then raised again as it recovers.
   max_chars: 1500         # longer paragraphs are split at sentence boundaries
   timeout: 60
 
@@ -44,6 +46,8 @@ languages:                # code -> name used in the prompt. Start with hi, add 
   # gu: Gujarati
 
 pages:
+  parallel: 4             # pages translated at the same time; finished pages are saved to
+                          # the wiki by one background thread (edits stay one at a time)
   namespaces: [0]
   exclude_titles: ["Main Page"]                 # layout page with widgets – translate by hand
   exclude_categories: ["Category:Hindi Articles"]

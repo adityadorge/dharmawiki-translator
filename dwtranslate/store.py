@@ -26,6 +26,12 @@ class Store:
         if s3_uri:
             self._s3("download")
         self.db = sqlite3.connect(path, check_same_thread=False)
+        # WAL + synchronous=NORMAL: a commit no longer waits for a disk flush
+        # (~4 ms -> ~0.05 ms). Many translation threads write here; with the
+        # default journal they queued behind each other's flushes. Still safe
+        # if the bot crashes; on power loss at most the last few cache entries go.
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
         self.lock = threading.Lock()
 
@@ -68,7 +74,10 @@ class Store:
 
     # S3 sync ----------------------------------------------------------------
     def close(self):
-        self.db.close()
+        # fold the WAL back into the main file, so the S3 upload is complete
+        with self.lock:
+            self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.db.close()
         if self.s3_uri:
             self._s3("upload")
 

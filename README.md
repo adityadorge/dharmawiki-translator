@@ -42,7 +42,11 @@ Facts taken from `api.php?action=query&meta=siteinfo`:
 - After each reply, the bot checks that every mark / tag came back. If not, it tries the XLIFF form; if that fails too, it translates the **whole sentence** as plain text and puts each link back around its translated words. A link it can't place gets an HTML comment (`<!-- MT: link to … was lost in translation; please re-add -->`) that reviewers see in the editor. Sentences are never cut into separately translated fragments.
 - Tests confirm that masking and unmasking with no translation in between returns the page byte-for-byte.
 
-**Speed.** Requests are sent the way `web_translate/` sends them: thinking switched off (`extra_body.chat_template_kwargs.enable_thinking: false`), `max_tokens` capped at ~3× the input so a looping reply stops quickly, the checkpoint's own prompt, and 16 requests in flight per page. An empty, cut-off or looping reply is retried once with a repetition penalty; if it still fails, the English is kept for the reviewer and not cached. Each page logs its piece count, fallbacks, Param calls and time.
+**Speed.** Requests are sent the way `web_translate/` sends them: thinking switched off (`extra_body.chat_template_kwargs.enable_thinking: false`), `max_tokens` capped at ~3× the input so a looping reply stops quickly, the checkpoint's own prompt. An empty, cut-off or looping reply is retried once with a repetition penalty; if it still fails, the English is kept for the reviewer and not cached. Each page logs its piece count, fallbacks and time; the run ends with a summary.
+
+**Parallel pages + background saving.** Up to `pages.parallel` (4) pages are translated at once, all sharing one pool of `param.concurrency` (64) model requests in flight. vLLM batches them, as with web_translate. A finished page goes to a single background saver thread that writes it to the wiki, so translation never waits on saving. Wiki edits still happen one at a time, with `edit_delay` between them. An overload guard halves the requests in flight when the server answers 429/5xx or times out, then raises the cap again as calls succeed. Every request is independent and uses temperature 0, so the drafts are identical to translating one page at a time (checked by `tests/test_parallel.py`). The translation memory uses SQLite WAL mode, so dozens of threads writing to it don't queue behind disk flushes.
+
+Measured on 20 random Dharmawiki articles against a local fake Param server (latency grows with text length; thinking not simulated): original code **24.5 s**, one page at a time **8.5 s**, four pages with background saving **3.2 s**. The drafts were identical. Real speed depends on the Param server.
 
 **Translation memory.** Every paragraph translation is cached in SQLite. When an article changes, only the changed paragraphs are sent to Param again.
 
@@ -111,7 +115,7 @@ The bot is a short batch job, so it doesn't need a server running all the time.
    - Don't run two tasks at once, because they share one SQLite state file.
 5. **Network.** The task needs outbound HTTPS to `dharmawiki.org` and `llm-dev-mancha.bharatgen.dev`. If the wiki runs in the same VPC, you can point `wiki.api_url` at the internal hostname.
 
-A first full run is roughly 760 pages × ~40 paragraphs ≈ 30k Param calls. With thinking off and `concurrency: 16` it is mostly bounded by the Param server's throughput and `edit_delay`. Later runs only send changed paragraphs.
+A first full run is 924 pages (checked 2026-12-18) and about 2.1 million English words per language. With parallel pages it is mostly bounded by the Param server's throughput and by `edit_delay` (one save at a time). Later runs only send changed paragraphs.
 
 ## Layout
 

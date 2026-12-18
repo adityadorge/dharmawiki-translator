@@ -9,6 +9,9 @@ Request shape follows web_translate (the low-latency Param front end):
   * the checkpoint's own prompt ("Translate the following English sentence
     to Hindi:\\n…"); short labels and headings say "heading" so "Types" is
     read as a noun;
+  * many requests in flight at once, shared by every page being translated
+    (vLLM batches them, like web_translate's 256), behind an overload guard
+    that backs off when the server answers 429 / 5xx or times out;
   * an empty, truncated or looping reply is retried once with a little
     sampling and a repetition penalty; if that fails too the source text is
     kept (and not cached) for the reviewer.
@@ -41,6 +44,55 @@ TAG_HINT = (
 DEFAULT_TAG_PROMPT = "Translate the following English text to {lang}. " + TAG_HINT + "\n{text}"
 DEFAULT_EXTRA_BODY = {"chat_template_kwargs": {"enable_thinking": False}}
 
+class AdaptiveLimiter:
+    """Caps model requests in flight, across every page being translated.
+
+    Overload guard: on a 429 / 5xx / timeout the cap is halved (at most once
+    every few seconds, down to `floor`); after a run of successes it creeps
+    back up by one, to `ceiling`. A busy server then slows the bot down
+    instead of failing requests, which would leave sentences in English.
+    """
+
+    def __init__(self, ceiling: int, floor: int = 4, cooldown: float = 5.0):
+        self.ceiling = max(1, ceiling)
+        self.floor = max(1, min(floor, self.ceiling))
+        self.limit = self.ceiling
+        self.cooldown = cooldown
+        self.inflight = 0
+        self.ok = 0
+        self.last_cut = 0.0
+        self.cv = threading.Condition()
+
+    def __enter__(self):
+        with self.cv:
+            while self.inflight >= self.limit:
+                self.cv.wait()
+            self.inflight += 1
+        return self
+
+    def __exit__(self, *exc):
+        with self.cv:
+            self.inflight -= 1
+            self.cv.notify()
+
+    def overloaded(self):
+        with self.cv:
+            now = time.monotonic()
+            if now - self.last_cut < self.cooldown or self.limit <= self.floor:
+                return
+            self.limit = max(self.floor, self.limit // 2)
+            self.last_cut, self.ok = now, 0
+            log.warning("Param server overloaded: lowering requests in flight to %d", self.limit)
+
+    def success(self):
+        with self.cv:
+            self.ok += 1
+            if self.limit < self.ceiling and self.ok >= self.limit:
+                self.limit += 1
+                self.ok = 0
+                self.cv.notify()
+
+
 _END_PUNCT = re.compile(r"[.!?।॥:;…]\s*$")
 _PROMPT_ECHO = re.compile(r"^\s*(please\s+)?translate the following[^\n]*\n", re.I)
 
@@ -65,7 +117,9 @@ class ParamTranslator:
         self.store = store
         self.lang_code, self.lang_name = lang_code, lang_name
         self.session = requests.Session()
-        pool = max(10, int(cfg.get("concurrency", 16)) * 2)
+        self.concurrency = int(cfg.get("concurrency", 64))
+        self.limiter = AdaptiveLimiter(self.concurrency)
+        pool = max(10, self.concurrency * 2)
         self.session.mount("https://", HTTPAdapter(pool_connections=4, pool_maxsize=pool))
         self.session.mount("http://", HTTPAdapter(pool_connections=4, pool_maxsize=pool))
         self.lock = threading.Lock()
@@ -147,7 +201,14 @@ class ParamTranslator:
             payload = {**body, **self.extra_body}
             t0 = time.time()
             try:
-                r = self.session.post(self.url, json=payload, headers=headers, timeout=self.timeout)
+                try:
+                    with self.limiter:
+                        r = self.session.post(self.url, json=payload, headers=headers, timeout=self.timeout)
+                except (requests.ConnectionError, requests.Timeout):
+                    self.limiter.overloaded()
+                    raise
+                if r.status_code in (429, 502, 503, 504):
+                    self.limiter.overloaded()
                 if r.status_code == 400 and (self.extra_body or "repetition_penalty" in body):
                     # gateway rejects fields it doesn't know: send a plain request
                     log.warning("Param API refused extra fields (%s); retrying without %s",
@@ -161,6 +222,7 @@ class ParamTranslator:
                     raise requests.HTTPError(f"{r.status_code}: {r.text[:200]}")
                 r.raise_for_status()
                 choice = r.json()["choices"][0]
+                self.limiter.success()
                 content = (choice.get("message") or {}).get("content") or ""
                 dt = time.time() - t0
                 with self.lock:
