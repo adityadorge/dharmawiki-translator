@@ -8,3 +8,7 @@ __pycache__/
 
 # separate web-translation app (kept locally, not part of this repo)
 web_translate/
+
+# Claude Code: temporary worktrees and personal settings
+.claude/worktrees/
+.claude/settings.local.json
