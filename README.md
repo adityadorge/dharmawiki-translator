@@ -35,10 +35,14 @@ Facts taken from `api.php?action=query&meta=siteinfo`:
 **What is never sent to the model.** Templates, `<ref>…</ref>`, `<references/>`, comments, categories, files, magic words, HTML tag markup, and Devanagari or IAST verse lines (detected by script).
 
 **Safety checks.**
-- Markup is replaced with XLIFF-style tags (`<x id="3"/>`, `<g id="5">text</g>`) before translation.
-- After each model reply, the bot checks that every tag came back.
-- If any tag is missing, it falls back to translating only the text between tags. That keeps the structure intact.
+- Markup is replaced with XLIFF-style tags (`<x id="3"/>`, `<g id="5">text</g>`); bold/italic/`<span>` become `<g>` pairs, so they move with their words.
+- Each line is cut into pieces at table-cell separators, `<br>`, block tags (`<blockquote>` …) and citations that follow a full stop, so the model rarely sees a placeholder at all.
+- Mixed headings such as `परिचयः ॥ Introduction` keep the Sanskrit part as it is; only the English part is translated (`परिचयः ॥ परिचय`). Article titles work the same way.
+- A piece whose only markup is up to four links / formatting pairs is sent as plain text with the links marked `[ ] { } « » ⟨ ⟩` (the form the Param checkpoint keeps reliably, see `web_translate/`). Anything else uses the XLIFF tags and `tag_prompt`.
+- After each reply, the bot checks that every mark / tag came back. If not, it tries the XLIFF form; if that fails too, it translates the **whole sentence** as plain text and puts each link back around its translated words. A link it can't place gets an HTML comment (`<!-- MT: link to … was lost in translation; please re-add -->`) that reviewers see in the editor. Sentences are never cut into separately translated fragments.
 - Tests confirm that masking and unmasking with no translation in between returns the page byte-for-byte.
+
+**Speed.** Requests are sent the way `web_translate/` sends them: thinking switched off (`extra_body.chat_template_kwargs.enable_thinking: false`), `max_tokens` capped at ~3× the input so a looping reply stops quickly, the checkpoint's own prompt, and 16 requests in flight per page. An empty, cut-off or looping reply is retried once with a repetition penalty; if it still fails, the English is kept for the reviewer and not cached. Each page logs its piece count, fallbacks, Param calls and time.
 
 **Translation memory.** Every paragraph translation is cached in SQLite. When an article changes, only the changed paragraphs are sent to Param again.
 
@@ -107,7 +111,7 @@ The bot is a short batch job, so it doesn't need a server running all the time.
    - Don't run two tasks at once, because they share one SQLite state file.
 5. **Network.** The task needs outbound HTTPS to `dharmawiki.org` and `llm-dev-mancha.bharatgen.dev`. If the wiki runs in the same VPC, you can point `wiki.api_url` at the internal hostname.
 
-A first full run is roughly 760 pages × ~40 paragraphs ≈ 30k Param calls. At `concurrency: 4` that takes a few hours. Later runs only send changed paragraphs.
+A first full run is roughly 760 pages × ~40 paragraphs ≈ 30k Param calls. With thinking off and `concurrency: 16` it is mostly bounded by the Param server's throughput and `edit_delay`. Later runs only send changed paragraphs.
 
 ## Layout
 
@@ -125,4 +129,4 @@ tests/                    `pytest` — round-trip + full flow against a fake wik
 
 - **`Main Page` is excluded.** It's widgets and layout, so it's best translated by hand once.
 - **Navigation/sidebar.** The interface (`MediaWiki:Sidebar`, system messages) follows the user's language via UniversalLanguageSelector. Translate those messages by hand in `MediaWiki:Sidebar/hi` etc.
-- **Untested against the real model.** The Param prompt format beyond `"Translate to Hindi: …"` hasn't been tried yet. If the model often drops `<x>`/`<g>` tags, the fallback kicks in and keeps structure, but sentences with links may read less smoothly. The `fallback` count in `status`/stats shows how often that happens.
+- **Check against the real model.** The prompts and link marks follow `web_translate/`, which was evaluated on the Param checkpoint, but this wikitext flow hasn't been measured end-to-end yet. The `fallback` and `notes` counts in `status`/stats show how often markup is lost. If your endpoint ignores `enable_thinking`, the log says so once (and requests stay slow).

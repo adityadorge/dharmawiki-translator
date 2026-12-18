@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable, Optional
@@ -13,7 +14,7 @@ import mwparserfromhell as mwp
 from .llm import ParamTranslator
 from .mediawiki import MediaWiki
 from .store import Store
-from .wikitext import DEVANAGARI_RE, LETTER_RE, normalize_title, translate_wikitext
+from .wikitext import DEVANAGARI_RE, LETTER_RE, normalize_title, translate_label, translate_wikitext
 
 log = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ class Pipeline:
         self.cfg, self.wiki, self.store, self.lang = cfg, wiki, store, lang
         self.lang_name = cfg["languages"][lang]
         self.tr = ParamTranslator(cfg["param"], store, lang, self.lang_name)
-        self.pool = ThreadPoolExecutor(max_workers=cfg["param"].get("concurrency", 4))
+        self.pool = ThreadPoolExecutor(max_workers=cfg["param"].get("concurrency", 16))
         t = cfg["titles"]
         self.draft_fmt, self.pub_fmt = t["draft"], t["published"]
         self.draft_ns = t.get("draft_namespace", 3000)
@@ -101,9 +102,15 @@ class Pipeline:
                 self.store.page_put(title, self.lang, state="draft-outdated")
                 return "draft-outdated"
 
+        t0, calls0 = time.time(), self.tr.calls
+        title_job = self.pool.submit(translate_label, title, self.tr.translate)
         body, stats = translate_wikitext(src["content"], self.tr.translate,
-                                         link_map_fn=self._published_link_map, map_fn=self.pool.map)
-        local_title = self.tr.translate(title)
+                                         link_map_fn=self._published_link_map, map_fn=self.pool.map,
+                                         max_chars=self.tr.max_chars)
+        local_title = title_job.result()
+        log.info("%s: %d pieces (%d fallback, %d link notes, %d skipped), %d Param calls in %.1fs",
+                 title, stats.segments, stats.fallback, stats.notes, stats.skipped,
+                 self.tr.calls - calls0, time.time() - t0)
         header = ("{{%s|source=%s|lang=%s|revid=%d|title=%s|status=needs-review}}\n"
                   % (DRAFT_TPL, title, self.lang, src["revid"], local_title.replace("|", "{{!}}")))
         content = header + body

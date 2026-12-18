@@ -10,20 +10,29 @@ param:
   base_url: https://llm-dev-mancha.bharatgen.dev/v1
   api_key: ${MANCH_API_KEY}
   model: param-translate
-  # Prompt for plain text, exactly like the API example:
-  prompt: "Translate to {lang}: {text}"
-  # Prompt when the segment contains link/markup placeholders:
+  # Prompts. {text} is one sentence / heading / table cell. These are the
+  # checkpoint's own prompts (as used by web_translate); leave them out to use
+  # the built-in defaults. Links in plain text are sent marked [ ] { } « » ⟨ ⟩.
+  prompt: "Translate the following English sentence to {lang}:\n{text}"
+  label_prompt: "Translate the following English heading to {lang}:\n{text}"
+  # Only for the few segments that still need XLIFF placeholders:
   tag_prompt: >-
-    Translate to {lang}. Keep every tag like <x id="1"/> and <g id="2">...</g> exactly as-is
-    and in the right place; translate only the text, including text inside <g> tags.
-    Keep Sanskrit words in Devanagari. Output only the translation.
-
+    Translate the following English text to {lang}. Keep every tag like <x id="1"/> and
+    <g id="2">...</g> exactly as-is and in the right place; translate only the text,
+    including text inside <g> tags. Keep Sanskrit words in Devanagari. Output only the translation.
 
     {text}
-  temperature: 0.1
-  concurrency: 4          # parallel requests per page
-  max_chars: 1800         # longer paragraphs are split at sentence boundaries
-  timeout: 120
+  temperature: 0.0
+  # Sent with every request. Turning thinking off is the main speed fix: with it on,
+  # Param writes a hidden <think> block before every answer. If your gateway rejects
+  # unknown fields the bot drops them automatically (and logs a warning).
+  extra_body:
+    chat_template_kwargs:
+      enable_thinking: false
+  max_tokens: 4096        # upper cap; each request asks for ~3x its input length
+  concurrency: 16         # parallel requests per page (vLLM batches them)
+  max_chars: 1500         # longer paragraphs are split at sentence boundaries
+  timeout: 60
 
 languages:                # code -> name used in the prompt. Start with hi, add more later.
   hi: Hindi

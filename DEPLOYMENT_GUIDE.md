@@ -196,7 +196,7 @@ Store `MANCH_API_KEY`, `WIKI_BOT_USER`, and `WIKI_BOT_PASSWORD` in **AWS Secrets
 > **Important:** Do not run `translate` and `publish` concurrently, as both read/write the same `state.sqlite` file in S3.
 
 ### Scale & Timing Expectations
-- **First full run (Hindi):** ~1,466 candidate pages; at `concurrency: 4` and `edit_delay: 1.0`, expect the initial full pass to take several hours.
+- **First full run (Hindi):** ~1,466 candidate pages; at `concurrency: 16` with thinking disabled, the full pass is mostly bounded by the Param server's throughput and `edit_delay: 1.0` per saved page.
 - **Subsequent runs:** Only new pages or changed paragraphs are sent to the Param API thanks to the SQLite translation memory (`tm` table).
 
 ---
@@ -211,4 +211,6 @@ Store `MANCH_API_KEY`, `WIKI_BOT_USER`, and `WIKI_BOT_PASSWORD` in **AWS Secrets
 ### Common Issues
 - **`queued-by-moderation` in logs/status:** The `ParamTranslator` user is missing the `automoderated` group (`Special:UserRights`) or `LocalSettings.translation.php` wasn't applied.
 - **`setpagelanguage failed` warning:** Ensure `$wgPageLanguageUseDB = true;` is in `LocalSettings.php`, `ParamTranslator` is in the `bot` group, and the Bot Password has the **Change page language** grant.
-- **High `fallback` counts in `status`:** Check if the Param model is dropping `<x>`/`<g>` tags for a specific language and tune `param.tag_prompt` in `config.yaml` if needed.
+- **High `fallback` / `notes` counts in `status`:** the model is dropping link marks / tags for that language. Sentences stay whole; links it couldn't place are flagged with `<!-- MT: link … -->` comments for reviewers. Tune `param.tag_prompt` if needed.
+- **Slow translations / `<think>` warning in the log:** the endpoint is ignoring `param.extra_body.chat_template_kwargs.enable_thinking: false`. Ask the model server team how to switch thinking off for `param-translate`.
+- **Upgrading an older `config.yaml`:** remove the old `prompt: "Translate to {lang}: {text}"` and `tag_prompt` lines (or copy the new ones from `config.example.yaml`) and set `concurrency: 16`; otherwise the old prompts override the new defaults.

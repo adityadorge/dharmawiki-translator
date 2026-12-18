@@ -53,7 +53,7 @@ class FakeWiki:
         pass
 
 
-def upper(s):
+def upper(s, kind="sentence"):
     return re.sub(r"(<[^>]+>)|([^<]+)", lambda m: m.group(1) or m.group(2).upper(), s)
 
 
@@ -119,5 +119,5 @@ def test_dry_run_writes_file(tmp_path):
 
 def test_clean_strips_think_tags():
     from dwtranslate.llm import ParamTranslator
-    assert ParamTranslator._clean("<think> </think> आयु संस्कृत शब्द है।", "Ayu") == "आयु संस्कृत शब्द है।"
+    assert ParamTranslator._clean("<think> </think> आयु संस्कृत शब्द है।", "Ayu is a Samskrit word.") == "आयु संस्कृत शब्द है।"
     assert ParamTranslator._clean("<think>\nreasoning\n</think>\nTranslation: नमस्ते", "Hello") == "नमस्ते"

@@ -10,11 +10,11 @@ def test_roundtrip_identity():
 
 
 def test_identity_translation_keeps_page():
-    out, _ = translate_wikitext(SAMPLE, lambda s: s)
+    out, _ = translate_wikitext(SAMPLE, lambda s, k=None: s)
     assert out == SAMPLE
 
 
-def fake_hi(s: str) -> str:
+def fake_hi(s: str, kind: str = "sentence") -> str:
     # pretend-translate: uppercase visible text, keep tags
     import re
     return re.sub(r"(<[^>]+>)|([^<]+)", lambda m: m.group(1) or m.group(2).upper(), s)
@@ -37,7 +37,7 @@ def test_protected_content_untouched():
 
 def test_fallback_when_model_drops_tags():
     import re
-    def bad(s):  # drops all tags on full-segment calls
+    def bad(s, kind=None):  # drops all tags on full-segment calls
         return re.sub(r"<[^>]+>", "", s).upper()
     out, stats = translate_wikitext(SAMPLE, bad)
     assert "[[Category:Ayurveda]]" in out and "<ref>" in out
@@ -45,7 +45,7 @@ def test_fallback_when_model_drops_tags():
 
 
 def test_link_map_points_to_translated_page():
-    out, _ = translate_wikitext(SAMPLE, lambda s: s,
+    out, _ = translate_wikitext(SAMPLE, lambda s, k=None: s,
                                 link_map_fn=lambda ts: {"Ayurveda": "Ayurveda/hi"})
     assert "[[Ayurveda/hi|Ayurveda]]" in out
 
