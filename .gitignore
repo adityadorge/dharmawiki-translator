@@ -5,3 +5,6 @@ config.yaml
 output/
 __pycache__/
 .pytest_cache/
+
+# separate web-translation app (kept locally, not part of this repo)
+web_translate/
