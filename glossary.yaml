@@ -1,0 +1,33 @@
+# Fixed spellings for names and terms (see dwtranslate/glossary.py).
+# source: English term (any case, whole words) -> replaced before translation.
+#         Use only for unambiguous names / terms: it applies everywhere.
+# target: a wrong spelling the model produces -> corrected in its output.
+# Reviewers: add entries here as you find repeated mistakes.
+hi:
+  source:
+    Sharngadhara: शार्ङ्गधर
+    Sharangadhara: शार्ङ्गधर
+    Shrngadhara: शार्ङ्गधर
+    Sarngadhara: शार्ङ्गधर
+    Vagbhata: वाग्भट
+    Vagbhatta: वाग्भट
+    Vaghbhata: वाग्भट
+    Punarvasu Atreya: पुनर्वसु आत्रेय
+    10 fold clinical examination: दशविध परीक्षा
+    10 fold examination: दशविध परीक्षा
+    ten fold examination: दशविध परीक्षा
+    tenfold examination: दशविध परीक्षा
+    Dashavidha pariksha: दशविध परीक्षा
+  target:
+    शरंगधर: शार्ङ्गधर
+    शारंगधर: शार्ङ्गधर
+    वागभट्ट: वाग्भट
+    वागभट: वाग्भट
+    पुनारवासु अत्रेय: पुनर्वसु आत्रेय
+    पुनारवासु: पुनर्वसु
+    मुरधनी: मूर्ध्नि
+    10 गुना परीक्षण: दशविध परीक्षा
+    10 गुना परीक्षा: दशविध परीक्षा
+    सारा परीक्षा: सार परीक्षा
+    वया परीक्षा: वय परीक्षा
+    वया (वयः): वय (वयः)

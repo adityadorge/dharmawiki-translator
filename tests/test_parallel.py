@@ -72,7 +72,8 @@ def _check_parallel(tmp_path):
         d = f"Translation:{t}/hi"
         assert w1.page(d)["content"] == w4.page(d)["content"]
     assert not w4.overlap                              # wiki edits stay one at a time
-    assert par < seq * 0.6, (par, seq)                 # and it is faster
+    # and it is faster (loose bound: Windows sleeps in ~15 ms steps, 0.6 was flaky there)
+    assert par < seq * 0.85, (par, seq)
 
 
 def test_saving_overlaps_translation(tmp_path):

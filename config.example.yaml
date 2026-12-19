@@ -33,6 +33,7 @@ param:
   concurrency: 64         # model requests in flight, shared by all pages being translated
                           # (vLLM batches them). Halved automatically if the server returns
                           # 429/5xx or times out, then raised again as it recovers.
+  glossary: glossary.yaml  # fixed spellings of names / terms per language (optional)
   max_chars: 1500         # longer paragraphs are split at sentence boundaries
   timeout: 60
 

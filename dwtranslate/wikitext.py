@@ -354,6 +354,20 @@ def _split_long(core: str, max_chars: int) -> list[str]:
     return [c for c in out if c]
 
 
+def split_sentences(core: str) -> list[str]:
+    """Split at sentence ends outside link / formatting pairs; whitespace
+    between sentences is dropped (joined back with one space)."""
+    out, cur_start = [], 0
+    for m in SENT_BOUNDARY_RE.finditer(core):
+        head = core[:m.start()]
+        if head.count("<g id=") != head.count("</g>"):
+            continue
+        out.append(core[cur_start:m.start()])
+        cur_start = m.end()
+    out.append(core[cur_start:])
+    return [s for s in out if s.strip()]
+
+
 def _trim(chunk: str) -> tuple[str, str, str]:
     """Move leading / trailing placeholders and whitespace out of the text."""
     prefix = suffix = ""
@@ -521,6 +535,126 @@ def _depth_at(s: str, pos: int) -> int:
     return head.count("<g id=") - head.count("</g>")
 
 
+# one Devanagari letter / sign; the dandas । ॥ end a word
+DEVA_CH_RE = re.compile("[\u0900-\u0963\u0966-\u097F\u1CD0-\u1CFF\uA8E0-\uA8FF]")
+# vowel signs, virama, visarga, anusvara, candrabindu, nukta: inflection that
+# the model often changes (प्रकृतिः → प्रकृति, दोषाः → दोष)
+_DEVA_ENDINGS = re.compile("(?:[\u0900-\u0903\u093A-\u094F\u0962\u0963]|ाएँ|एँ|ें|ों|ाँ)+$")
+_WORD_STOP = set(" \t,;:।॥()[]{}\"'“”‘’/|")
+ENG_DEVA_RE = re.compile(f"^(?P<eng>[^({DEVA}]*?)\\s*\\(\\s*(?P<deva>[{DEVA}][^()]*?)\\s*\\)?\\s*$")
+
+
+def _stem(w: str) -> str:
+    """Drop inflectional endings, keeping at least two letters."""
+    s = _DEVA_ENDINGS.sub("", w)
+    return s if len(s) >= 2 else w
+
+
+def _free_at(out: str, i: int, j: int) -> bool:
+    """out[i:j] is plain text: not inside a pair or a tag, contains no tag."""
+    if "<" in out[i:j] or ">" in out[i:j]:
+        return False
+    if out.rfind("<", 0, i) > out.rfind(">", 0, i):
+        return False
+    return _depth_at(out, i) == 0
+
+
+def _deva_word_end(out: str, j: int) -> int:
+    while j < len(out) and DEVA_CH_RE.match(out[j]):
+        j += 1
+    return j
+
+
+def _find_span(out: str, c: str, prefix: bool = False) -> Optional[tuple[int, int]]:
+    """First occurrence of c in out that starts a word and is plain text.
+    prefix=True: c may be the start of a longer Devanagari word, which is
+    then wrapped whole (दोष → दोषों)."""
+    if not c or "<" in c:
+        return None
+    start = 0
+    while True:
+        i = out.find(c, start)
+        if i < 0:
+            return None
+        start = i + 1
+        if i > 0 and (DEVA_CH_RE.match(out[i - 1]) or out[i - 1].isalnum()):
+            continue                                  # middle of a word (मल in कमल)
+        j = i + len(c)
+        if DEVA_CH_RE.match(c[-1]):
+            k = _deva_word_end(out, j)
+            if k > j and not prefix:
+                continue
+            j = k
+        elif j < len(out) and out[j].isalnum():
+            continue
+        if _free_at(out, i, j):
+            return i, j
+
+
+def _paren_span(out: str, eng: str, deva: str) -> Optional[tuple[int, int]]:
+    """For a link shown as "Bala (बलम्)": find "(बलम्)" (or "(बल)") in the
+    translation and wrap it together with the word(s) just before it, which
+    are the translated English part: "बल (बलम्)"."""
+    nwords = max(1, min(3, len(eng.split())))
+    for v in dict.fromkeys([deva, _stem(deva)]):
+        start = 0
+        while True:
+            i = out.find("(" + v, start)
+            if i < 0:
+                break
+            start = i + 1
+            inner_j = _deva_word_end(out, i + 1 + len(v))
+            j = inner_j
+            close = out.find(")", j)
+            if close >= 0 and close - j <= 3 and "(" not in out[j:close]:
+                j = close + 1
+
+            def word_before(pos: int) -> int:
+                b = pos
+                while b > 0 and out[b - 1] not in _WORD_STOP and out[b - 1] != ">":
+                    b -= 1
+                return b
+
+            e = i
+            while e > 0 and out[e - 1] == " ":
+                e -= 1
+            a = word_before(e)
+            # Take the word(s) before "(" only if they look like the term itself
+            # ("बल (बलम्)"); "शक्ति (अग्निः)" is another word: link just "अग्निः".
+            if a < e and out[a:a + 2] == v[:2]:
+                words = 1
+                while words < nwords and a > 1 and out[a - 1] == " " and out[a - 2] not in _WORD_STOP:
+                    a, words = word_before(a - 1), words + 1
+                if _free_at(out, a, j):
+                    return a, j
+            if _free_at(out, i + 1, inner_j):
+                return i + 1, inner_j
+    return None
+
+
+def link_spans(out: str, disp: str, label: Optional[str]) -> Optional[tuple[int, int]]:
+    """Where to put a link back in a plain translation, trying the exact
+    texts first and inflected / parenthesised forms after."""
+    for c in dict.fromkeys(x.strip() for x in (label, disp) if x and x.strip()):
+        sp = _find_span(out, c)
+        if sp:
+            return sp
+    m = ENG_DEVA_RE.match(disp)
+    if m and m.group("eng").strip():
+        sp = _paren_span(out, m.group("eng"), m.group("deva").strip())
+        if sp:
+            return sp
+    stems = []
+    for src in (label, disp):
+        for run in DEVA_RUN_RE.findall(src or ""):
+            stems += [run, _stem(run)]
+    for c in dict.fromkeys(stems):
+        sp = _find_span(out, c, prefix=True)
+        if sp:
+            return sp
+    return None
+
+
 def relink(core: str, kind: str, translate: TranslateFn, slots: dict[int, Slot], notes: Notes) -> str:
     """Last resort when the model loses tags twice: translate the sentence as
     plain text (keeps it whole), then put each link back around its
@@ -531,15 +665,12 @@ def relink(core: str, kind: str, translate: TranslateFn, slots: dict[int, Slot],
     placed: set[str] = set()
     for m in G_LEAF_RE.finditer(core):
         gid, disp = m.group(1), _plain(m.group(2))
-        cands = [disp]
-        if is_translatable(disp):
-            cands.insert(0, translate(disp, "label"))
-        for c in dict.fromkeys(x.strip() for x in cands):
-            i = out.find(c) if c and "<" not in c else -1
-            if i >= 0 and out.count(c) == 1 and _depth_at(out, i) == 0:
-                out = out[:i] + f'<g id="{gid}">{c}</g>' + out[i + len(c):]
-                placed.add(gid)
-                break
+        label = translate(disp, "label") if is_translatable(disp) else None
+        sp = link_spans(out, disp, label)
+        if sp:
+            i, j = sp
+            out = out[:i] + f'<g id="{gid}">' + out[i:j] + "</g>" + out[j:]
+            placed.add(gid)
     # Pairs not placed (no match, or nested ones): formatting is simply dropped,
     # a link gets a comment the reviewer sees in the editor.
     for m in G_ONE_RE.finditer(core):
@@ -563,6 +694,14 @@ def translate_piece(core: str, kind: str, translate: TranslateFn, slots: dict[in
         back = from_marks(translate(mk.text, kind), mk)
         if back is not None and tags_match(core, back):
             return back, "ok"
+    elif kind == "sentence" and core.count("<g id=") > len(MARKS):
+        # Too many links for the marks form: a paragraph is translated sentence by
+        # sentence instead (each sentence stays whole), so most of them can use it.
+        sents = split_sentences(core)
+        if len(sents) > 1:
+            outs = [(s, translate_piece(s, kind, translate, slots, notes)) for s in sents]
+            text = " ".join(o for _, (o, _) in outs)
+            return text, "ok" if all(h == "ok" for _, (_, h) in outs) else "fallback"
     out = normalize_tags(translate(core, "tagged"))
     if tags_match(core, out):
         return out, "ok"

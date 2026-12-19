@@ -138,6 +138,12 @@ class Pipeline:
         if not force and draft_t in existing:
             if rec.get("source_revid") == src["revid"]:
                 return "up-to-date"
+            if rec.get("source_revid") is None and self._tpl_revid(draft_t, DRAFT_TPL) == src["revid"]:
+                # state file lost or new (fresh container, S3 copy missing): the
+                # draft's banner says it is already from this revision
+                self.store.page_put(title, self.lang, source_revid=src["revid"], target_title=draft_t,
+                                    state="draft")
+                return "up-to-date"
             humans = self.wiki.editors(draft_t) - {self.wiki.username}
             if humans:  # never overwrite editors' work
                 self.store.page_put(title, self.lang, state="draft-outdated")

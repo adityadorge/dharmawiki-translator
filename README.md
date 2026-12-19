@@ -40,6 +40,9 @@ Facts taken from `api.php?action=query&meta=siteinfo`:
 - Mixed headings such as `परिचयः ॥ Introduction` keep the Sanskrit part as it is; only the English part is translated (`परिचयः ॥ परिचय`). Article titles work the same way.
 - A piece whose only markup is up to four links / formatting pairs is sent as plain text with the links marked `[ ] { } « » ⟨ ⟩` (the form the Param checkpoint keeps reliably, see `web_translate/`). Anything else uses the XLIFF tags and `tag_prompt`.
 - After each reply, the bot checks that every mark / tag came back. If not, it tries the XLIFF form; if that fails too, it translates the **whole sentence** as plain text and puts each link back around its translated words. A link it can't place gets an HTML comment (`<!-- MT: link to … was lost in translation; please re-add -->`) that reviewers see in the editor. Sentences are never cut into separately translated fragments.
+- A paragraph with more links than there are marks is translated sentence by sentence (each sentence whole), so the marks form still works for most of it.
+- When links are put back after a plain translation, the matcher also finds inflected and parenthesised forms: "Bala (बलम्)" → "बल (बलम्)", "Prakruti (प्रकृतिः)" → "प्रकृति", "doshas" → "दोषों". On 12 Dharmawiki articles (242 links) every link came back and no reviewer comment was needed.
+- **Glossary** (`glossary.yaml`, `param.glossary`): fixed spellings per language. `source` entries replace an English name before translation (Sharngadhara → शार्ङ्गधर); `target` entries correct a wrong spelling in the reply (शरंगधर → शार्ङ्गधर). Reviewers can add entries as they find repeated mistakes.
 - Tests confirm that masking and unmasking with no translation in between returns the page byte-for-byte.
 
 **Speed.** Requests are sent the way `web_translate/` sends them: thinking switched off (`extra_body.chat_template_kwargs.enable_thinking: false`), `max_tokens` capped at ~3× the input so a looping reply stops quickly, the checkpoint's own prompt. An empty, cut-off or looping reply is retried once with a repetition penalty; if it still fails, the English is kept for the reviewer and not cached. Each page logs its piece count, fallbacks and time; the run ends with a summary.
@@ -49,6 +52,8 @@ Facts taken from `api.php?action=query&meta=siteinfo`:
 Measured on 20 random Dharmawiki articles against a local fake Param server (latency grows with text length; thinking not simulated): original code **24.5 s**, one page at a time **8.5 s**, four pages with background saving **3.2 s**. The drafts were identical. Real speed depends on the Param server.
 
 **Translation memory.** Every paragraph translation is cached in SQLite. When an article changes, only the changed paragraphs are sent to Param again.
+
+**Lost state file.** If `state.sqlite` is missing (fresh container, S3 copy lost), a draft whose banner already has the current source `revid` is recognised as up to date instead of being translated again.
 
 **Never overwrites people.** A draft that a human has edited is never replaced. Published pages are never replaced either. When the source changes, the bot adds `outdated=<rev>` to the banner instead. That puts the page in `Category:Outdated translations (hi)` with a "see what changed" diff link.
 

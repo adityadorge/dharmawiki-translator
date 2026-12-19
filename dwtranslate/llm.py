@@ -26,6 +26,7 @@ import time
 import requests
 from requests.adapters import HTTPAdapter
 
+from .glossary import Glossary
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -128,16 +129,21 @@ class ParamTranslator:
         self.failures = 0           # segments left in English after both tries
         self._think_extra = 0       # extra token budget if the server ignores enable_thinking
         self._warned_think = False
+        self.glossary = Glossary.load(cfg.get("glossary"), lang_code)
 
     # public -----------------------------------------------------------------
     def translate(self, text: str, kind: str = "sentence") -> str:
         """kind: sentence | label | heading (plain text, maybe bracket-marked
-        links) or tagged (XLIFF placeholders)."""
+        links) or tagged (XLIFF placeholders). Glossary terms are fixed before
+        and after the model."""
+        return self.glossary.fix(self._translate(self.glossary.prepare(text), kind))
+
+    def _translate(self, text: str, kind: str) -> str:
         kind = "label" if kind == "heading" else kind
         if kind not in self.prompts:
             kind = "sentence"
         if kind != "tagged" and len(text) > self.max_chars:
-            return " ".join(self.translate(c, kind) for c in self._chunks(text))
+            return " ".join(self._translate(c, kind) for c in self._chunks(text))
         tm_model = f"{self.model}@{PROMPT_VERSION}:{kind}"
         cached = self.store.tm_get(text, self.lang_code, tm_model)
         if cached is not None:
